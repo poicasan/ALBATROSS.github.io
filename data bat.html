@@ -940,7 +940,7 @@
         // ==========================================
         // PENARIKAN DATA FIREBASE & LOGIKA UTAMA
         // ==========================================
-        const FIREBASE_BAT_URL = "https://albatrozz-d4f80-default-rtdb.asia-southeast1.firebasedatabase.app/bat/data.json";
+        const FIREBASE_BAT_URL = "https://data-bat-default-rtdb.asia-southeast1.firebasedatabase.app/drifter_logs.json";
 
         function formatAngkaBAT(nilai, digit = 2) { return Number(nilai).toFixed(digit).replace('.', ','); }
 
@@ -976,19 +976,39 @@
             return true;
         }
 
+        function ambilLatBAT(item) {
+            return Number(item?.latitude ?? item?.lat);
+        }
+
+        function ambilLonBAT(item) {
+            return Number(item?.longitude ?? item?.lon ?? item?.lng);
+        }
+
+        function ambilSpeedKmphBAT(item) {
+            return Number(item?.kecepatan ?? item?.spd ?? item?.speed ?? 0);
+        }
+
+        function isItemDataBAT(item) {
+            return Boolean(
+                item &&
+                typeof item === 'object' &&
+                ('latitude' in item || 'lat' in item || 'longitude' in item || 'lon' in item || 'lng' in item || 'kecepatan' in item || 'spd' in item)
+            );
+        }
+
         function normalisasiDataBAT(data) {
             if (!data) return [];
-            if (!Array.isArray(data) && typeof data === 'object' && ('latitude' in data || 'longitude' in data || 'kecepatan' in data)) {
+            if (!Array.isArray(data) && isItemDataBAT(data)) {
                 return [data];
             }
             let kumpulan = Array.isArray(data) ? data : Object.values(data);
             kumpulan = kumpulan.filter(item => item && typeof item === 'object');
-            if (kumpulan.length === 1 && !('latitude' in kumpulan[0]) && !('longitude' in kumpulan[0]) && typeof kumpulan[0] === 'object') {
+            if (kumpulan.length === 1 && !isItemDataBAT(kumpulan[0]) && typeof kumpulan[0] === 'object') {
                 const nested = kumpulan[0];
                 kumpulan = Array.isArray(nested) ? nested : Object.values(nested);
                 kumpulan = kumpulan.filter(item => item && typeof item === 'object');
             }
-            return kumpulan.filter(item => isKoordinatValidBAT(Number(item.latitude), Number(item.longitude)));
+            return kumpulan.filter(item => isKoordinatValidBAT(ambilLatBAT(item), ambilLonBAT(item)));
         }
 
         function jarakGPSBAT(lat1, lon1, lat2, lon2) {
@@ -1021,11 +1041,11 @@
 
                 // 1. Ekstrak dan konversi string jam ke detik untuk keperluan sorting
                 const dataWaktu = rekaman.map((item, index) => {
-                    const waktuMentah = String(item.waktu_update || item.waktu || item.time || '');
+                    const waktuMentah = String(item.waktu_update || item.waktu || item.time || item.waktu_kirim || '');
                     return {
                         ...item,
-                        _lat: Number(item.latitude),
-                        _lon: Number(item.longitude),
+                        _lat: ambilLatBAT(item),
+                        _lon: ambilLonBAT(item),
                         _detik: parseWaktuBAT(waktuMentah),
                         _index: index,
                         _waktuAsli: waktuMentah
@@ -1087,7 +1107,7 @@
 
                     mapRouteCoords.push([lat, lon]);
 
-                    let speedMs = Number(point.kecepatan ?? point.spd ?? 0) / 3.6;
+                    let speedMs = ambilSpeedKmphBAT(point) / 3.6;
                     if (!Number.isFinite(speedMs) || speedMs < 0 || speedMs > MAX_KECEPATAN_DRIFTER_MPS) {
                         speedMs = 0;
                     }
@@ -1149,7 +1169,7 @@
 
                 let rataRataMS = Number.isFinite(durasiDetik) && durasiDetik > 0 ? totalJarak / durasiDetik : NaN;
                 if (!Number.isFinite(rataRataMS)) {
-                    const speedKmph = Number(endPoint.kecepatan ?? endPoint.spd);
+                    const speedKmph = ambilSpeedKmphBAT(endPoint);
                     if (Number.isFinite(speedKmph)) rataRataMS = speedKmph / 3.6;
                 }
 
