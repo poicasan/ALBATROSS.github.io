@@ -848,6 +848,25 @@
             }
         });
 
+        const mobileAlatBtn = document.getElementById('mobile-alat-btn');
+        const mobileAlatSub = document.getElementById('mobile-alat-sub');
+        const mobileAlatIcon = document.getElementById('mobile-alat-icon');
+        if (mobileAlatBtn && mobileAlatSub) {
+            mobileAlatBtn.addEventListener('click', () => {
+                mobileAlatSub.classList.toggle('hidden');
+                if (mobileAlatIcon) mobileAlatIcon.classList.toggle('rotate-180');
+            });
+        }
+        const mobileDataBtn = document.getElementById('mobile-data-btn');
+        const mobileDataSub = document.getElementById('mobile-data-sub');
+        const mobileDataIcon = document.getElementById('mobile-data-icon');
+        if (mobileDataBtn && mobileDataSub) {
+            mobileDataBtn.addEventListener('click', () => {
+                mobileDataSub.classList.toggle('hidden');
+                if (mobileDataIcon) mobileDataIcon.classList.toggle('rotate-180');
+            });
+        }
+
         // ==========================================
         // INISIALISASI PETA KOSONG (LEAFLET)
         // ==========================================
@@ -872,7 +891,7 @@
         // Styling Ikon
         const deployIcon = L.divIcon({
             className: '',
-            html: `<div style="width: 18px; height: 18px; background: #22c55e; border: 3px solid white; border-radius: 50%; box-shadow: 0 2px 6px rgba(0,0,0,0.35);"></div>`,
+            html: `<div style="width: 18px; height: 18px; background: #facc15; border: 3px solid white; border-radius: 50%; box-shadow: 0 2px 6px rgba(0,0,0,0.35);"></div>`,
             iconSize: [18, 18], iconAnchor: [9, 9]
         });
         const lastIcon = L.divIcon({
@@ -984,8 +1003,14 @@
             return Number(item?.longitude ?? item?.lon ?? item?.lng);
         }
 
-        function ambilSpeedKmphBAT(item) {
-            return Number(item?.kecepatan ?? item?.spd ?? item?.speed ?? 0);
+        function ambilSpeedMpsBAT(item) {
+            const raw = Number(item?.kecepatan_mps ?? item?.spd ?? item?.speed ?? item?.kecepatan ?? 0);
+            if (!Number.isFinite(raw) || raw < 0) return 0;
+            // Jika field eksplisit km/h dipakai, konversi ke m/s; jika spd dari drifter_logs, sudah m/s
+            if (item && 'kecepatan_kmh' in item && item.spd === undefined) {
+                return raw / 3.6;
+            }
+            return raw;
         }
 
         function isItemDataBAT(item) {
@@ -999,16 +1024,25 @@
         function normalisasiDataBAT(data) {
             if (!data) return [];
             if (!Array.isArray(data) && isItemDataBAT(data)) {
-                return [data];
+                return [{ _key: 'root', ...data }];
             }
-            let kumpulan = Array.isArray(data) ? data : Object.values(data);
-            kumpulan = kumpulan.filter(item => item && typeof item === 'object');
-            if (kumpulan.length === 1 && !isItemDataBAT(kumpulan[0]) && typeof kumpulan[0] === 'object') {
-                const nested = kumpulan[0];
-                kumpulan = Array.isArray(nested) ? nested : Object.values(nested);
-                kumpulan = kumpulan.filter(item => item && typeof item === 'object');
+            let entries = Array.isArray(data)
+                ? data.map((item, i) => [String(i), item])
+                : Object.entries(data);
+
+            entries = entries.filter(([, item]) => item && typeof item === 'object');
+
+            if (entries.length === 1 && !isItemDataBAT(entries[0][1]) && typeof entries[0][1] === 'object') {
+                const nested = entries[0][1];
+                entries = Array.isArray(nested)
+                    ? nested.map((item, i) => [String(i), item])
+                    : Object.entries(nested);
+                entries = entries.filter(([, item]) => item && typeof item === 'object');
             }
-            return kumpulan.filter(item => isKoordinatValidBAT(ambilLatBAT(item), ambilLonBAT(item)));
+
+            return entries
+                .map(([key, item]) => ({ _key: key, ...item }))
+                .filter(item => isKoordinatValidBAT(ambilLatBAT(item), ambilLonBAT(item)));
         }
 
         function jarakGPSBAT(lat1, lon1, lat2, lon2) {
@@ -1039,25 +1073,34 @@
                     return;
                 }
 
-                // 1. Ekstrak dan konversi string jam ke detik untuk keperluan sorting
+                // 1. Ekstrak waktu GPS & waktu kirim untuk sorting yang konsisten
                 const dataWaktu = rekaman.map((item, index) => {
-                    const waktuMentah = String(item.waktu_update || item.waktu || item.time || item.waktu_kirim || '');
+                    const waktuGPS = String(item.waktu || item.waktu_update || item.time || '');
+                    const waktuKirim = String(item.waktu_kirim || '');
+                    const waktuTampil = waktuGPS || waktuKirim || `Titik ${index + 1}`;
                     return {
                         ...item,
                         _lat: ambilLatBAT(item),
                         _lon: ambilLonBAT(item),
-                        _detik: parseWaktuBAT(waktuMentah),
+                        _detik: parseWaktuBAT(waktuGPS),
+                        _detikKirim: parseWaktuBAT(waktuKirim),
                         _index: index,
-                        _waktuAsli: waktuMentah
+                        _waktuAsli: waktuTampil
                     };
                 });
 
-                // 2. Sorting utama berdasarkan waktu GPS
-                if (dataWaktu.every(item => Number.isFinite(item._detik))) {
-                    dataWaktu.sort((a, b) => a._detik - b._detik);
-                }
+                // 2. Sorting utama berdasarkan waktu GPS, lalu waktu_kirim sebagai tie-breaker
+                dataWaktu.sort((a, b) => {
+                    const aValid = Number.isFinite(a._detik);
+                    const bValid = Number.isFinite(b._detik);
+                    if (aValid && bValid && a._detik !== b._detik) return a._detik - b._detik;
+                    const akValid = Number.isFinite(a._detikKirim);
+                    const bkValid = Number.isFinite(b._detikKirim);
+                    if (akValid && bkValid && a._detikKirim !== b._detikKirim) return a._detikKirim - b._detikKirim;
+                    return a._index - b._index;
+                });
 
-                // 3. Filter outlier loncatan ekstrem agar titik nyasar tidak merusak peta & total jarak
+                // 3. Deduplikasi retry identik & filter outlier loncatan ekstrem
                 const dataBersih = [];
                 let totalJarak = 0;
 
@@ -1073,7 +1116,11 @@
                     const jarakSegmen = jarakGPSBAT(prev._lat, prev._lon, curr._lat, curr._lon);
                     const dtDetik = hitungSelisihDetikBAT(prev._detik, curr._detik);
 
-                    // Jika selisih waktu valid (> 0), cek kecepatan tersirat antar titik
+                    // Abaikan duplikat retry dengan waktu GPS & koordinat yang sama persis
+                    if (dtDetik === 0 && jarakSegmen < 0.01) {
+                        continue;
+                    }
+
                     if (Number.isFinite(dtDetik) && dtDetik > 0) {
                         const kecepatanLoncatan = jarakSegmen / dtDetik;
                         if (kecepatanLoncatan > MAX_KECEPATAN_DRIFTER_MPS) {
@@ -1097,6 +1144,8 @@
                 const chartLabels = [];
                 const chartSpeeds = [];
                 const mapRouteCoords = [];
+                let sumSpeedMs = 0;
+                let countSpeedMs = 0;
 
                 mapMarkersGroup.clearLayers();
 
@@ -1107,12 +1156,15 @@
 
                     mapRouteCoords.push([lat, lon]);
 
-                    let speedMs = ambilSpeedKmphBAT(point) / 3.6;
+                    let speedMs = ambilSpeedMpsBAT(point);
                     if (!Number.isFinite(speedMs) || speedMs < 0 || speedMs > MAX_KECEPATAN_DRIFTER_MPS) {
                         speedMs = 0;
                     }
+                    sumSpeedMs += speedMs;
+                    countSpeedMs += 1;
+
                     chartLabels.push(timeStr);
-                    chartSpeeds.push(speedMs.toFixed(3));
+                    chartSpeeds.push(Number(speedMs.toFixed(3)));
 
                     const circleMarker = L.circleMarker([lat, lon], {
                         radius: 5, color: '#ffffff', weight: 1.5, fillColor: '#facc15', fillOpacity: 1
@@ -1167,13 +1219,17 @@
                 document.getElementById('duration-value').textContent = Number.isFinite(durasiDetik) ? formatDurasiBAT(durasiDetik) : '--';
                 document.getElementById('distance-value').textContent = dataBersih.length >= 2 ? `${formatAngkaBAT(totalJarak / 1000)} km` : '--';
 
-                let rataRataMS = Number.isFinite(durasiDetik) && durasiDetik > 0 ? totalJarak / durasiDetik : NaN;
-                if (!Number.isFinite(rataRataMS)) {
-                    const speedKmph = ambilSpeedKmphBAT(endPoint);
-                    if (Number.isFinite(speedKmph)) rataRataMS = speedKmph / 3.6;
+                // Rata-rata kecepatan sensor GPS (m/s); jika tidak ada nilai spd, fallback ke jarak/durasi
+                const rataRataGPS = countSpeedMs > 0 ? sumSpeedMs / countSpeedMs : NaN;
+                const rataRataEfektif = Number.isFinite(durasiDetik) && durasiDetik > 0 ? totalJarak / durasiDetik : NaN;
+                const rataRataMS = Number.isFinite(rataRataGPS) ? rataRataGPS : rataRataEfektif;
+
+                const avgEl = document.getElementById('average-value');
+                avgEl.textContent = Number.isFinite(rataRataMS) ? `${formatAngkaBAT(rataRataMS)} m/s` : '--';
+                if (Number.isFinite(rataRataEfektif)) {
+                    avgEl.title = `Rata-rata GPS: ${rataRataMS.toFixed(2)} m/s | Kecepatan efektif (Δs/Δt): ${rataRataEfektif.toFixed(2)} m/s`;
                 }
 
-                document.getElementById('average-value').textContent = Number.isFinite(rataRataMS) ? `${formatAngkaBAT(rataRataMS)} m/s` : '--';
                 document.getElementById('points-value').textContent = `${dataBersih.length} titik`;
 
                 setStatusFirebaseBAT('Aktif', true);
